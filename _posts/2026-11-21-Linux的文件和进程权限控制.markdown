@@ -1,0 +1,103 @@
+# Linux 的文件和进程权限控制
+
+
+## 1.  用户权限和文件的所有者
+
+ ```text
+    就是 通常 ls 看到文件属性， chown chmod 这些， 有用户 uid 和用户所在的组 gorup id。
+    进程  top 命令也可以看到进程是什么身份运行的，root 的 user ID = 0 特权用户。
+    
+    这样程序运行的时候，可以从 root 身份切换到低权限的 nobody 等用户， 会跟安全。
+    但 linux 进程里面其实还分 “effective user ID ” “real user ID”“Saved User ID”  好几个属性
+   “effective user ID” 比较有意思的是，程序里面可以先  seteuid(nobody)换到 非 root 用户运行，
+    等会还能在 seteuid(root)  切换回 root 用户来。
+    
+    runuser 这些命令方便你用某个 user ID 来运行应用
+    acl  命令的话，可以为每个文件和用户设置更精细的权限控制，好像也是文件的 xattr 扩展属性，通常用不到
+```
+ 
+    
+## 2.  file capabilities 是存在文件系统的 "xattr - Extended attributes" 扩展属性
+
+```text
+    可以设置cap属性，这样不管这个用户用什么用户来执行，自动也有这个扩展权限，
+    比如下面这样给应用设置了这个数据后，及时你用nobody 离开运行这个应用，也有
+    权限 “绑定 小于1024的 端口号”、“绑定原始 packet socket， raw socket”、“修改 ip 和路由”的权限
+    setcap 'cap_net_bind_service,cap_net_raw,cap_net_admin=+ep'  /usb/bin/your_program
+    getcap 可以查看文件属性
+    
+    cat /procc/<pid>/status 可以查看进程的能力集, 
+    setpriv 命令可以制定某个 uid 和 cap 能力集去运行应用， 还可以设置 lockdown 的文件访问限制规则（见后面介绍）
+```
+
+```text
+   sudo setpriv --reuid=nobody --regid=nogroup --init-groups \
+      --inh-caps=+net_bind_service,+net_raw,+net_admin  \
+      --ambient-caps=+net_bind_service,+net_raw,+net_admin \
+      cat /proc/self/status
+      
+CapInh:	0000000800003400
+CapPrm:	0000000000003400
+CapEff:	0000000000003400
+CapBnd:	000001ffffffffff
+CapAmb:	0000000000003400
+```
+```text
+    CapInh  CapEff CapBnd CapAmb 这些属性的话，分别对应 可继承的、 当前的 、能力边界、和 环境集
+    CapAmb 这个比较特殊，是可以自动穿透 execve 子进程的，自动复制给子进程的 CapEff。
+    比如在golang 里面要像这样写才能把 能力传给子进程     
+    cmd := exec.Command("ip", "-6", "route", "replace", "192.168.1.0/24", "dev", "eth0", "metric", "200")
+    // daemon 模式子进程丢掉了 setpriv --ambient-caps 的能力，需要显示再指定一下
+```
+```golang
+    cmd.SysProcAttr = &syscall.SysProcAttr{
+	 AmbientCaps: []uintptr{unix.CAP_NET_ADMIN},
+    }
+```
+
+    capsh 命令可以解码这个flag 数值, 和解释各种权限的具体能力， 这个命令还有可以用来修改当前进程的能力
+```text 
+   capsh --decode=0000000000003400
+0x0000000000003400=cap_net_bind_service,cap_net_admin,cap_net_raw
+
+   capsh --explain=cap_net_admin
+cap_net_admin (12) [/proc/self/status:CapXXX: 0x0000000000001000]
+
+    Allows a process to perform network configuration
+    operations:
+      - interface configuration
+      - administration of IP firewall, masquerading and
+        accounting
+      - setting debug options on sockets
+      - modification of routing tables
+      - setting arbitrary process, and process group
+        ownership on sockets
+      - binding to any address for transparent proxying
+        (this is also allowed via CAP_NET_RAW)
+      - setting TOS (Type of service)
+      - setting promiscuous mode
+      - clearing driver statistics
+      - multicasing
+      - read/write of device-specific registers
+      - activation of ATM control sockets
+```
+    linux 编程接口 
+```text
+    capget, capset - set/get capabilities of thread(s)
+    prctl(PR_CAP_AMBIENT)
+    libcap
+```
+
+## 3.  linux 的 security 模块 和 audit 日志审计
+   https://www.kernel.org/doc/html/latest/security/index.html
+```text
+   selinux apparmor lockdown bpf 这些的话通过在内核 file open 等位置注册hooks 回调函数，可以控制文件读取、网络、文件执行等各种安全限制了。
+   除了前面提到的 lockdown 比较方便实现沙箱的框架，redhat 选的 selinux， debian 选的 apparmor 框架。
+   
+   apparmor 允许你用配置文件"/etc/apparmor.d/"  预先定义每个应用的文件读取、可执行外部命令、文件 capabilities ， network 权限
+   apparmor_status 查看状态
+   apparmor_parser 加载规则到内核，
+   
+   内核 apparmor 在运行时的就会自动根据应用的路径匹配对应的规则拦截或者拦截应用的权限了，会写 audit 日志。
+   再高端的话，应该是自己写 bpf 或者直接实现 security 模块来做限制了。
+```
