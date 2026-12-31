@@ -1,5 +1,5 @@
 看到 AI 会这么操作，先用 nm  或者 readelf  objdump 读取变量的相对地址，然后 /proc/<pid>/maps 获取程序映射的基础地址， 两个地址相加 就是变量的实时内存地址了，
-然后通过 /proc/<pid>/mem 读取进程内存就行了而。
+然后通过 /proc/<pid>/mem 读取进程内存就行了而。 但程序已经用 strip --strip-all 丢掉符号，那是看不到变量名字了。
 ```text
 objdump -t /usr/sbin/cfgd  | grep -E 'active_'
 00000000006073b0 l     O .bss   0000000000000004              active_children
